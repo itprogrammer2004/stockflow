@@ -69,6 +69,7 @@ td{padding:12px 14px;border-bottom:1px solid var(--line);vertical-align:middle}t
 @media(max-width:820px){.app{flex-direction:column}aside{position:fixed;bottom:0;left:0;right:0;top:auto;width:auto;height:auto;flex-direction:row;padding:6px 6px calc(6px + env(safe-area-inset-bottom,0px));z-index:40;gap:2px;justify-content:space-around}
 .logo,.sp,.side-foot{display:none}.nav{flex-direction:column;gap:2px;font-size:11px;padding:7px 4px;justify-content:center;text-align:center;width:auto;flex:1}.nav span{font-size:18px}
 main{padding:18px 14px 100px}.cols{grid-template-columns:1fr}h1{font-size:21px}}
+@media(max-width:820px){#imp,#chpw,#theme{display:none}.nav{font-size:10px}}
 </style>
 </head>
 <body>
@@ -79,10 +80,13 @@ main{padding:18px 14px 100px}.cols{grid-template-columns:1fr}h1{font-size:21px}}
  <button class="nav" data-v="stock"><span>🖥️</span>Stock</button>
  <button class="nav" data-v="moves"><span>🚚</span>Movements</button>
  <button class="nav" data-v="br"><span>🏢</span>Branches</button>
+ <button class="nav" data-v="users" id="navusers" style="display:none"><span>👥</span>Users</button>
  <div class="sp"></div>
  <button class="nav" id="imp"><span>⬆️</span>Import data</button>
  <input type="file" id="impf" accept=".csv,text/csv" multiple hidden>
+ <button class="nav" id="chpw"><span>🔑</span>Password</button>
  <button class="nav" id="theme"><span>🌓</span>Theme</button>
+ <button class="nav" id="out"><span>🚪</span>Sign out</button>
  <div class="side-foot" id="sync">…</div>
 </aside>
 <main id="main"></main>
@@ -107,21 +111,22 @@ const status=i=>i.qty<=0?["out","Out of stock"]:i.qty<=i.min?["low","Low stock"]
 /* ---------- persistence ---------- */
 function setSync(t){$("#sync").textContent=t}
 const KINDS=["items","branches","moves"];
-let FB=null,user=null,unsubs=[],mode="loading",loginErr="",loginEm="",latest={items:[],branches:[],moves:[]},synced={items:{},branches:{},moves:{}},got={},busy=false,again=false,missed=false;
+const DOM="@stockflow.app";
+let FB=null,user=null,me=null,role="",canEdit=false,pf=null,dsubs=[],mode="loading",loginErr="",loginUn="",justLogged=false,usersList=[],latest={items:[],branches:[],moves:[]},synced={items:{},branches:{},moves:{}},got={},busy=false,again=false,missed=false;
 const js=o=>JSON.stringify(Object.keys(o).sort().reduce((r,k)=>(r[k]=o[k],r),{}));
-function setSync(t){$("#sync").innerHTML=esc(t||"")+(user?`<br><a href="#" onclick="logout();return false" style="color:#9fb1ff">Sign out</a>`:"")}
+function setSync(t){$("#sync").innerHTML=esc(t||"")+(user&&me?`<br>👤 ${esc(me.username)} · ${esc(role)}`:"")}
 function out(){
-  const ms={};S.moves.forEach(m=>ms[m.item]=(ms[m.item]||0)+m.qty);
-  return{items:S.items.map(i=>({id:i.id,name:i.name,cat:i.cat||"",brand:i.brand||"",unit:i.unit||"pcs",min:i.min||0,base:i.qty+(ms[i.id]||0)})),branches:S.branches.map(b=>({id:b.id,name:b.name})),moves:S.moves.map(m=>({id:m.id,date:m.date,item:m.item,iname:m.iname||"",br:m.br,bname:m.bname||"",qty:m.qty,by:m.by||"",note:m.note||""}))};
+  const ms={};S.moves.forEach(m=>{if(!m.from)ms[m.item]=(ms[m.item]||0)+m.qty});
+  return{items:S.items.map(i=>({id:i.id,name:i.name,cat:i.cat||"",brand:i.brand||"",unit:i.unit||"pcs",min:i.min||0,base:i.qty+(ms[i.id]||0)})),branches:S.branches.map(b=>({id:b.id,name:b.name})),moves:S.moves.map(m=>({id:m.id,date:m.date,item:m.item,iname:m.iname||"",from:m.from||"",fname:m.fname||"",br:m.br,bname:m.bname||"",qty:m.qty,by:m.by||"",note:m.note||""}))};
 }
 function apply(){
-  const ms={};latest.moves.forEach(m=>ms[m.item]=(ms[m.item]||0)+m.qty);
+  const ms={};latest.moves.forEach(m=>{if(!m.from)ms[m.item]=(ms[m.item]||0)+m.qty});
   S={items:latest.items.map(d=>({...d,qty:d.base-(ms[d.id]||0)})),branches:latest.branches.slice(),moves:latest.moves.slice()};
   KINDS.forEach(k=>{synced[k]={};latest[k].forEach(d=>synced[k][d.id]=js(d))});
   render();
 }
 async function save(){
-  if(mode!=="ready")return;
+  if(mode!=="ready"||!canEdit)return;
   if(busy){again=true;return}
   busy=true;setSync("Saving…");
   try{
@@ -133,40 +138,70 @@ async function save(){
       }
     }while(again);
     setSync("🌐 Online · live");
-  }catch(e){setSync("⚠ Not saved");toast(e&&e.code==="permission-denied"?"Not allowed – check your Firestore rules":"Couldn’t save – check your connection");missed=true}
+  }catch(e){setSync("⚠ Not saved");toast(e&&e.code==="permission-denied"?"Not allowed for your role":"Couldn’t save – check your connection");missed=true}
   busy=false;if(missed){missed=false;apply()}
 }
+function stopAll(){if(pf){pf();pf=null}dsubs.forEach(f=>f());dsubs=[];me=null;role="";canEdit=false;got={};usersList=[];latest={items:[],branches:[],moves:[]};synced={items:{},branches:{},moves:{}}}
 function listen(){
-  unsubs.forEach(f=>f());unsubs=[];got={};
-  KINDS.forEach(k=>unsubs.push(FB.onSnapshot(FB.collection(FB.db,k),q=>{
+  dsubs.forEach(f=>f());dsubs=[];got={};
+  KINDS.forEach(k=>dsubs.push(FB.onSnapshot(FB.collection(FB.db,k),q=>{
     latest[k]=q.docs.map(x=>({...x.data(),id:x.id}));got[k]=1;
     if(!KINDS.every(z=>got[z]))return;
     mode="ready";
     if(busy)missed=true;else apply();
     setSync("🌐 Online · live");
-  },e=>toast(e.code==="permission-denied"?"Permission denied – check your Firestore rules":"Connection problem"))));
+  },e=>toast(e.code==="permission-denied"?"Permission denied":"Connection problem"))));
+  if(role==="admin")dsubs.push(FB.onSnapshot(FB.collection(FB.db,"users"),q=>{usersList=q.docs.map(x=>({...x.data(),uid:x.id}));if(mode==="ready"&&view==="users")render()}));
 }
 async function doLogin(){
-  loginEm=$("#em").value.trim();const p=$("#pw").value;loginErr="";
-  try{await FB.signInWithEmailAndPassword(FB.auth,loginEm,p)}catch(e){loginErr="Wrong email or password.";render()}
+  loginUn=$("#un").value.trim().toLowerCase();const p=$("#pw").value;loginErr="";
+  if(!/^[a-z0-9._-]{3,30}$/.test(loginUn)){loginErr="Enter your username.";return render()}
+  justLogged=true;
+  try{await FB.signInWithEmailAndPassword(FB.auth,loginUn+DOM,p)}
+  catch(e){justLogged=false;loginErr=e&&e.code==="auth/too-many-requests"?"Too many attempts – try again later.":"Wrong username or password.";render()}
 }
 function logout(){FB.signOut(FB.auth)}
+async function createUser(un,pw,rl){
+  const app2=FB.initializeApp(FB.cfg,"sec"+Date.now()),a2=FB.getAuth(app2);
+  try{
+    const c=await FB.createUserWithEmailAndPassword(a2,un+DOM,pw);
+    await FB.setDoc(FB.doc(FB.db,"users",c.user.uid),{username:un,role:rl,active:true,sv:0,created:Date.now()});
+  }finally{try{await FB.signOut(a2)}catch(e){}try{await FB.deleteApp(app2)}catch(e){}}
+}
 async function boot(){
   FB=await window.FBP;
   if(!FB){mode="config";return render()}
   FB.onAuthStateChanged(FB.auth,u=>{
-    user=u;
-    if(u){mode="loading";render();listen()}
-    else{unsubs.forEach(f=>f());unsubs=[];mode="login";S={items:[],branches:[],moves:[]};render();setSync("")}
+    user=u;stopAll();
+    if(!u){mode="login";S={items:[],branches:[],moves:[]};render();setSync("");return}
+    mode="loading";render();
+    pf=FB.onSnapshot(FB.doc(FB.db,"users",u.uid),snap=>{
+      const d=snap.exists()?snap.data():null;
+      if(!d||d.active!==true){loginErr=d?"Your account is disabled.":"Your account isn’t set up. Ask the admin.";FB.signOut(FB.auth);return}
+      const key="sfv_"+u.uid,cur=String(d.sv||0);let st=null;
+      try{st=localStorage.getItem(key)}catch(e){}
+      if(justLogged||st===null){try{localStorage.setItem(key,cur)}catch(e){}justLogged=false}
+      else if(st!==cur){loginErr="You were signed out by the admin.";FB.signOut(FB.auth);return}
+      const first=!me;me=d;role=d.role||"viewer";canEdit=role==="admin"||role==="it";
+      $("#navusers").style.display=role==="admin"?"":"none";
+      if(first)listen();else render();
+      setSync(mode==="ready"?"🌐 Online · live":"");
+    },e=>{loginErr="Couldn’t load your account ("+(e.code||"error")+")";FB.signOut(FB.auth)});
   });
 }
 function connectView(){
   const box=h=>`<div class="card empty" style="max-width:460px;margin:8vh auto"><big>📦</big><h1 style="margin-bottom:8px">StockFlow</h1>${h}</div>`;
-  if(mode==="config")return box(`<p>Firebase isn’t connected yet. Open <b>index.html</b>, find <b>PASTE YOUR FIREBASE CONFIG HERE</b> near the bottom and paste your project’s settings. See the setup guide.</p>`);
-  if(mode==="login")return box(`<p>Sign in to see the stock.</p><div class="f" style="text-align:left"><label>Email</label><input id="em" type="email" value="${esc(loginEm)}" autocomplete="username"></div><div class="f" style="text-align:left"><label>Password</label><input id="pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()"></div>${loginErr?`<div class="err">${loginErr}</div>`:""}<p><button class="btn" onclick="doLogin()">Sign in</button></p>`);
+  if(mode==="config")return box(`<p>Firebase isn’t connected yet. Open <b>index.html</b>, find <b>PASTE YOUR FIREBASE CONFIG HERE</b> near the bottom and paste your project’s settings.</p>`);
+  if(mode==="login")return box(`<p>Sign in to see the stock.</p><div class="f" style="text-align:left"><label>Username</label><input id="un" value="${esc(loginUn)}" autocomplete="username" autocapitalize="none" spellcheck="false"></div><div class="f" style="text-align:left"><label>Password</label><input id="pw" type="password" autocomplete="current-password" onkeydown="if(event.key==='Enter')doLogin()"></div>${loginErr?`<div class="err">${esc(loginErr)}</div>`:""}<p><button class="btn" onclick="doLogin()">Sign in</button></p><p class="ds">You stay signed in on this device until an admin signs you out.</p>`);
   return box(`<p>Connecting…</p>`);
 }
-
+function changePw(){
+  modal("Change my password",[{k:"p1",label:"New password",type:"password"},{k:"p2",label:"Repeat new password",type:"password"}],v=>{
+    if(v.p1.length<6)return"At least 6 characters.";if(v.p1!==v.p2)return"The passwords don’t match.";
+    FB.updatePassword(user,v.p1).then(()=>toast("Password changed")).catch(e=>toast(e.code==="auth/requires-recent-login"?"Sign out, sign in again, then retry":"Couldn’t change password"));
+  },"Change");
+}
+$("#chpw").onclick=()=>changePw();$("#out").onclick=()=>logout();
 /* ---------- ui helpers ---------- */
 function toast(t){const e=document.createElement("div");e.className="toast";e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),2200)}
 function modal(title,fields,onSave,okText="Save"){
@@ -190,7 +225,7 @@ function modal(title,fields,onSave,okText="Save"){
   ov.addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.tagName!=="TEXTAREA")submit();if(e.key==="Escape")close()});
   const first=ov.querySelector("input,select");first&&first.focus();
 }
-function ask(msg,fn){
+function ask(msg,fn){if(!canEdit)return toast("View-only account");
   const ov=document.createElement("div");ov.className="ov";
   ov.innerHTML=`<div class="md"><h2>Are you sure?</h2><p>${esc(msg)}</p><div class="ma"><button class="btn g" id="x">Cancel</button><button class="btn r" id="ok">Confirm</button></div></div>`;
   document.body.appendChild(ov);ov.querySelector("#x").onclick=()=>ov.remove();
@@ -202,7 +237,7 @@ function exportCsv(name,rows){
 }
 
 /* ---------- forms ---------- */
-function itemForm(item,pre){
+function itemForm(item,pre){if(!canEdit)return toast("View-only account");
   const n=!item;
   modal(n?"Add item":"Edit item",[
     {k:"name",label:"Item name *",val:item?.name,ph:"e.g. Dell 24\" Monitor"},
@@ -218,26 +253,31 @@ function itemForm(item,pre){
     if(n)S.items.push({id:uid(),...o});else Object.assign(item,o);
   });
 }
-function restock(item){
+function restock(item){if(!canEdit)return toast("View-only account");
   modal("Restock · "+item.name,[{k:"add",label:"Quantity added",type:"number",min:1,val:1}],v=>{
     const a=+v.add;if(!(a>0))return"Enter a quantity above 0.";item.qty+=Math.floor(a)});
 }
+function held(brId,itemId){let n=0;S.moves.forEach(m=>{if(m.item!==itemId)return;if(m.br===brId)n+=m.qty;if(m.from===brId)n-=m.qty});return n}
 function moveForm(pre){
+  if(!canEdit)return toast("View-only account");
   if(!S.items.length||!S.branches.length)return toast("Add at least one item and one branch first");
-  modal("New movement → branch",[
+  modal("New movement",[
     {k:"date",label:"Date",type:"date",val:today(),half:1},
     {k:"qty",label:"Quantity",type:"number",min:1,val:1,half:1},
-    {k:"item",label:"Item",type:"select",val:pre,opts:S.items.map(i=>[i.id,`${i.name}  (${i.qty} in stock)`])},
-    {k:"br",label:"Branch",type:"select",opts:S.branches.map(b=>[b.id,b.name])},
+    {k:"item",label:"Item",type:"select",val:pre,opts:S.items.map(i=>[i.id,`${i.name}  (${i.qty} in store)`])},
+    {k:"from",label:"From",type:"select",opts:[["","🏬 Main stock (store)"],...S.branches.map(b=>[b.id,"🏢 "+b.name])]},
+    {k:"br",label:"To branch",type:"select",opts:S.branches.map(b=>[b.id,b.name])},
     {k:"by",label:"Received by / moved by"},{k:"note",label:"Reference / notes"}
   ],v=>{
-    const i=it(v.item),b=br(v.br),q=Math.floor(+v.qty);
+    const i=it(v.item),b=br(v.br),f=v.from?br(v.from):null,q=Math.floor(+v.qty);
     if(!v.date)return"Pick a date.";if(!(q>0))return"Quantity must be above 0.";
-    if(q>i.qty)return`Only ${i.qty} ${i.unit} of “${i.name}” in stock.`;
-    i.qty-=q;S.moves.push({id:uid(),date:v.date,item:i.id,iname:i.name,br:b.id,bname:b.name,qty:q,by:v.by,note:v.note});
+    if(f&&f.id===b.id)return"From and To are the same branch.";
+    if(f){const h=held(f.id,i.id);if(q>h)return`${f.name} only holds ${h} ${i.unit} of “${i.name}”.`}
+    else{if(q>i.qty)return`Only ${i.qty} ${i.unit} of “${i.name}” in stock.`;i.qty-=q}
+    S.moves.push({id:uid(),date:v.date,item:i.id,iname:i.name,from:f?f.id:"",fname:f?f.name:"",br:b.id,bname:b.name,qty:q,by:v.by,note:v.note});
   },"Move items");
 }
-function branchForm(b){
+function branchForm(b){if(!canEdit)return toast("View-only account");
   modal(b?"Rename branch":"Add branch",[{k:"name",label:"Branch name *",val:b?.name,ph:"e.g. Beirut Office"}],v=>{
     if(!v.name)return"Please enter a name.";
     if(S.branches.some(x=>x.id!==b?.id&&x.name.toLowerCase()===v.name.toLowerCase()))return"This branch already exists.";
@@ -254,9 +294,9 @@ function demo(){
 
 /* ---------- views ---------- */
 const head=(t,s,btns="")=>`<div class="top"><div><h1>${t}</h1><div class="sub">${s}</div></div><div class="sp"></div>${btns}</div>`;
-function brStats(b){const m=S.moves.filter(x=>x.br===b.id);return{u:m.reduce((s,x)=>s+x.qty,0),n:m.length,last:m.map(x=>x.date).sort().pop()}}
+function brStats(b){const inn=S.moves.filter(x=>x.br===b.id),o=S.moves.filter(x=>x.from===b.id),u=inn.reduce((s,x)=>s+x.qty,0),ou=o.reduce((s,x)=>s+x.qty,0);return{u,o:ou,held:u-ou,n:inn.length+o.length,last:[...inn,...o].map(x=>x.date).sort().pop()}}
 function vDash(){
-  const units=S.items.reduce((s,i)=>s+i.qty,0),sent=S.moves.reduce((s,m)=>s+m.qty,0);
+  const units=S.items.reduce((s,i)=>s+i.qty,0),sent=S.moves.filter(m=>!m.from).reduce((s,m)=>s+m.qty,0);
   const low=S.items.filter(i=>i.qty>0&&i.qty<=i.min).length,out=S.items.filter(i=>i.qty<=0).length;
   const st=S.branches.map(b=>({b,...brStats(b)})).sort((a,b)=>b.u-a.u),mx=Math.max(1,...st.map(s=>s.u));
   const att=S.items.filter(i=>i.qty<=i.min).sort((a,b)=>a.qty-b.qty).slice(0,6);
@@ -264,7 +304,7 @@ function vDash(){
   return head("Dashboard","Your IT stock at a glance",!S.items.length?`<button class="btn g" onclick="demo()">Load demo data</button>`:"")+
   `<div class="grid4"><div class="kpi k1"><small>Item types</small><b>${S.items.length}</b><em>🖥️</em></div><div class="kpi k2"><small>Units in stock</small><b>${units}</b><em>📦</em></div><div class="kpi k3"><small>Units sent to branches</small><b>${sent}</b><em>🚚</em></div><div class="kpi k4"><small>Need attention</small><b>${low+out}</b><em>⚠️</em></div></div>
   <div class="cols"><div><div class="card"><h3>Units sent per branch</h3>${st.length?st.map(s=>`<div class="bar"><span>${esc(s.b.name)}</span><div class="t"><i style="width:${s.u/mx*100}%"></i></div><b>${s.u}</b></div>`).join(""):`<div class="empty">Add your branches to see them here.</div>`}</div>
-  <div class="card"><h3>Recent movements</h3>${rec.length?rec.map(m=>`<div class="li"><div class="g"><b>${esc(m.iname)}</b><small>→ ${esc(br(m.br)?.name||m.bname)} · ${fd(m.date)}</small></div><span class="chip in">× ${m.qty}</span></div>`).join(""):`<div class="empty"><big>🚚</big>No movements yet.</div>`}</div></div>
+  <div class="card"><h3>Recent movements</h3>${rec.length?rec.map(m=>`<div class="li"><div class="g"><b>${esc(m.iname)}</b><small>${m.from?esc(br(m.from)?.name||m.fname)+" ":""}→ ${esc(br(m.br)?.name||m.bname)} · ${fd(m.date)}</small></div><span class="chip in">× ${m.qty}</span></div>`).join(""):`<div class="empty"><big>🚚</big>No movements yet.</div>`}</div></div>
   <div class="card"><h3>Needs attention</h3>${att.length?att.map(i=>{const s=status(i);return`<div class="li"><div class="g"><b>${esc(i.name)}</b><small>${esc(i.cat||"–")} · min ${i.min}</small></div><span class="chip ${s[0]}">${i.qty} left</span></div>`}).join(""):`<div class="empty"><big>✅</big>Everything is well stocked.</div>`}</div></div>`;
 }
 function openCat(i){q.catView=CAT[i][0];q.stock="";render();window.scrollTo(0,0)}
@@ -291,22 +331,46 @@ function vStock(){
 }
 function vMoves(){
   const t=q.moves.toLowerCase();
-  const rows=[...S.moves].sort((a,b)=>b.date.localeCompare(a.date)).filter(m=>(!q.br||m.br===q.br)&&(m.iname+m.bname+m.by+m.note).toLowerCase().includes(t));
-  return head("Movements","Stock sent from your store to the branches",`<button class="btn g" onclick="exportCsv('movements.csv',[['Date','Item','Branch','Qty','By','Notes'],...S.moves.map(m=>[m.date,m.iname,br(m.br)?.name||m.bname,m.qty,m.by,m.note])])">Export CSV</button><button class="btn" onclick="moveForm()">＋ New movement</button>`)+
+  const rows=[...S.moves].sort((a,b)=>b.date.localeCompare(a.date)).filter(m=>(!q.br||m.br===q.br||m.from===q.br)&&((m.iname||"")+" "+(m.bname||"")+" "+(m.fname||"")+" "+(m.by||"")+" "+(m.note||"")).toLowerCase().includes(t));
+  const fromN=m=>m.from?esc(br(m.from)?.name||m.fname||"?"):"🏬 Main stock";
+  return head("Movements","Stock sent to branches and moved between them",`<button class="btn g" onclick="exportCsv('movements.csv',[['Date','Item','Branch','Qty','By','Notes','From'],...S.moves.map(m=>[m.date,m.iname,br(m.br)?.name||m.bname,m.qty,m.by,m.note,m.fname||'Main stock'])])">Export CSV</button><button class="btn" onclick="moveForm()">＋ New movement</button>`)+
   `<div class="tools"><input id="m1" placeholder="🔍 Search movements…" value="${esc(q.moves)}"><select id="m2"><option value="">All branches</option>${S.branches.map(b=>`<option value="${b.id}" ${b.id===q.br?"selected":""}>${esc(b.name)}</option>`).join("")}</select></div>`+
-  (rows.length?`<div class="tw"><table><tr><th>Date</th><th>Item</th><th>Branch</th><th class="c">Qty</th><th>By</th><th>Notes</th><th></th></tr>${rows.map(m=>`<tr><td style="white-space:nowrap">${fd(m.date)}</td><td><b>${esc(m.iname)}</b></td><td>${esc(br(m.br)?.name||m.bname)}</td><td class="c n">${m.qty}</td><td>${esc(m.by||"–")}</td><td class="ds">${esc(m.note||"")}</td><td style="text-align:right"><button class="ic" title="Delete & return to stock" onclick="ask('Delete this movement? The ${m.qty} unit(s) go back into stock.',()=>{const i=it('${m.item}');if(i)i.qty+=${m.qty};S.moves=S.moves.filter(x=>x.id!=='${m.id}')})">✕</button></td></tr>`).join("")}</table></div>`:`<div class="card empty"><big>🚚</big>${S.moves.length?"No movements match.":"No movements yet — send something to a branch."}</div>`);
+  (rows.length?`<div class="tw"><table><tr><th>Date</th><th>Item</th><th>From</th><th>To</th><th class="c">Qty</th><th>By</th><th>Notes</th><th></th></tr>${rows.map(m=>{
+    const ret=m.from?"":`const i=it('${m.item}');if(i)i.qty+=${m.qty};`,msg=m.from?"Delete this movement?":"Delete this movement? The "+m.qty+" unit(s) go back into stock.";
+    return`<tr><td style="white-space:nowrap">${fd(m.date)}</td><td><b>${esc(m.iname)}</b></td><td>${fromN(m)}</td><td>${esc(br(m.br)?.name||m.bname)}</td><td class="c n">${m.qty}</td><td>${esc(m.by||"–")}</td><td class="ds">${esc(m.note||"")}</td><td style="text-align:right"><button class="ic" title="Delete" onclick="ask('${msg}',()=>{${ret}S.moves=S.moves.filter(x=>x.id!=='${m.id}')})">✕</button></td></tr>`}).join("")}</table></div>`:`<div class="card empty"><big>🚚</big>${S.moves.length?"No movements match.":"No movements yet — send something to a branch."}</div>`);
 }
 function vBr(){
   return head("Branches","Where your equipment goes",`<button class="btn" onclick="branchForm()">＋ Add branch</button>`)+
-  (S.branches.length?`<div class="bgrid">${S.branches.map(b=>{const s=brStats(b);return`<div class="bc"><h4>🏢 ${esc(b.name)}</h4><b>${s.u}</b><span class="ds">units received · ${s.n} movements<br>Last: ${fd(s.last)}</span><div style="margin-top:12px"><button class="ic" style="margin:0 4px 0 0" onclick="branchForm(br('${b.id}'))">✎</button><button class="ic" onclick="ask('Remove this branch? Past movements keep its name.',()=>S.branches=S.branches.filter(x=>x.id!=='${b.id}'))">✕</button></div></div>`}).join("")}</div>`:`<div class="card empty"><big>🏢</big>No branches yet — add your first one.</div>`);
+  (S.branches.length?`<div class="bgrid">${S.branches.map(b=>{const s=brStats(b);return`<div class="bc"><h4>🏢 ${esc(b.name)}</h4><b>${s.held}</b><span class="ds">units held now · ${s.u} received · ${s.o} sent on<br>${s.n} movements · Last: ${fd(s.last)}</span><div style="margin-top:12px"><button class="ic" style="margin:0 4px 0 0" onclick="branchForm(br('${b.id}'))">✎</button><button class="ic" onclick="ask('Remove this branch? Past movements keep its name.',()=>S.branches=S.branches.filter(x=>x.id!=='${b.id}'))">✕</button></div></div>`}).join("")}</div>`:`<div class="card empty"><big>🏢</big>No branches yet — add your first one.</div>`);
+}
+const ROLES=[["admin","Admin – everything + users"],["it","IT – full stock access"],["viewer","Viewer – read only"]];
+async function uOp(uid,patch,msg){try{await FB.updateDoc(FB.doc(FB.db,"users",uid),patch);toast(msg)}catch(e){toast("Couldn’t update")}}
+function forceOut(uid){const u=usersList.find(x=>x.uid===uid);if(!u)return;ask("Sign out “"+u.username+"” on every device? They can sign in again with their password.",()=>uOp(uid,{sv:(u.sv||0)+1},"Signed out"))}
+function addUser(){
+  modal("Add user",[{k:"un",label:"Username *",ph:"e.g. ahmad"},{k:"pw",label:"Password * (min 6 characters)",type:"password"},{k:"rl",label:"Role",type:"select",val:"it",opts:ROLES}],v=>{
+    const un=v.un.toLowerCase();
+    if(!/^[a-z0-9._-]{3,30}$/.test(un))return"Username: 3–30 letters, numbers, . _ -";
+    if(v.pw.length<6)return"Password must be at least 6 characters.";
+    createUser(un,v.pw,v.rl).then(()=>toast("User “"+un+"” created")).catch(e=>toast(e.code==="auth/email-already-in-use"?"That username already exists":"Couldn’t create user"));
+  },"Create user");
+}
+function vUsers(){
+  if(role!=="admin")return head("Users","Admins only");
+  const rows=[...usersList].sort((a,b)=>(a.username||"").localeCompare(b.username||""));
+  return head("Users","Who can sign in to StockFlow",`<button class="btn" onclick="addUser()">＋ Add user</button>`)+
+  (rows.length?`<div class="tw"><table><tr><th>Username</th><th>Role</th><th class="c">Status</th><th></th></tr>${rows.map(u=>{const self=u.uid===user.uid;return`<tr><td><b>${esc(u.username)}</b>${self?' <span class="ds">(you)</span>':""}</td><td><select style="width:auto" ${self?"disabled":""} onchange="uOp('${u.uid}',{role:this.value},'Role updated')">${ROLES.map(r=>`<option value="${r[0]}" ${r[0]===u.role?"selected":""}>${esc(r[1])}</option>`).join("")}</select></td><td class="c"><span class="chip ${u.active?"in":"out"}">${u.active?"Active":"Disabled"}</span></td><td style="white-space:nowrap;text-align:right">${self?"":`<button class="ic" title="Sign out on all devices" onclick="forceOut('${u.uid}')">🚪</button><button class="ic" title="${u.active?"Disable account":"Enable account"}" onclick="uOp('${u.uid}',{active:${!u.active}},'${u.active?"Account disabled":"Account enabled"}')">${u.active?"⏸":"▶"}</button>`}</td></tr>`}).join("")}</table></div>`:`<div class="card empty"><big>👥</big>No users yet.</div>`)+
+  `<p class="ds">🚪 signs the person out everywhere (they can sign in again). ⏸ disables the account so they cannot sign in at all.</p>`;
 }
 function render(){
+  document.querySelector("aside").style.display=mode==="ready"?"":"none";
   if(mode!=="ready"){$("#main").innerHTML=connectView();document.querySelectorAll(".nav[data-v]").forEach(n=>n.classList.remove("on"));return}
-  const f={dash:vDash,stock:vStock,moves:vMoves,br:vBr}[view];
+  const f={dash:vDash,stock:vStock,moves:vMoves,br:vBr,users:vUsers}[view];
   const keep=document.activeElement?.id;$("#main").innerHTML=f();
   document.querySelectorAll(".nav[data-v]").forEach(n=>n.classList.toggle("on",n.dataset.v===view));
   const bind=(id,k)=>{const e=$("#"+id);if(!e)return;e.oninput=e.onchange=()=>{q[k]=e.value;render();const n=$("#"+id);if(n&&n.tagName==="INPUT"){n.focus();n.setSelectionRange(n.value.length,n.value.length)}}};
   bind("s1","stock");bind("s2","cat");bind("m1","moves");bind("m2","br");
+  $("#imp").style.display=canEdit?"":"none";
+  if(!canEdit)document.querySelectorAll("#main [onclick]").forEach(e=>{if(/itemForm|moveForm|branchForm|restock|ask\(|demo\(/.test(e.getAttribute("onclick")))e.remove()});
 }
 document.querySelectorAll(".nav[data-v]").forEach(n=>n.onclick=()=>{view=n.dataset.v;render();window.scrollTo(0,0)});
 
@@ -320,7 +384,7 @@ function parseCsv(t){
   if(c!==""||r.length){r.push(c);rows.push(r)}
   return rows.filter(x=>x.some(v=>v!==""));
 }
-$("#imp").onclick=()=>{if(mode!=="ready")return toast("Choose the database folder first");$("#impf").click()};
+$("#imp").onclick=()=>{if(mode!=="ready"||!canEdit)return toast("Not available for your account");$("#impf").click()};
 $("#impf").onchange=async e=>{
   const files=[...e.target.files];e.target.value="";
   let nI=0,nB=0,nM=0,skip=0,stockRows=[],moveRows=[];
@@ -347,21 +411,23 @@ $("#theme").onclick=()=>{const r=document.documentElement,d=getComputedStyle(r).
 boot();
 </script>
 <script type="module">
-import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import {getFirestore,collection,doc,setDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import {initializeApp,deleteApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut,createUserWithEmailAndPassword,updatePassword,setPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,collection,doc,setDoc,updateDoc,deleteDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 /* ⬇️ PASTE YOUR FIREBASE CONFIG HERE (Firebase console → Project settings → Your apps → Web app → Config) */
 const firebaseConfig={
   apiKey:"AIzaSyC4Z8M24fBlhpeFXbpDvrvWzHESdYWrcio",
   authDomain:"stockflow-ed5a7.firebaseapp.com",
   projectId:"stockflow-ed5a7",
   appId:"1:891074020887:web:000bac742f9fc23d707e52"
+
 };
 /* ⬆️ nothing else to edit */
 if(firebaseConfig.apiKey.startsWith("PASTE")){window.FBres(null)}
 else{
-  const app=initializeApp(firebaseConfig);
-  window.FBres({auth:getAuth(app),db:getFirestore(app),onAuthStateChanged,signInWithEmailAndPassword,signOut,collection,doc,setDoc,deleteDoc,onSnapshot});
+  const app=initializeApp(firebaseConfig),auth=getAuth(app);
+  try{await setPersistence(auth,browserLocalPersistence)}catch(e){}
+  window.FBres({cfg:firebaseConfig,auth,db:getFirestore(app),initializeApp,deleteApp,getAuth,onAuthStateChanged,signInWithEmailAndPassword,signOut,createUserWithEmailAndPassword,updatePassword,collection,doc,setDoc,updateDoc,deleteDoc,onSnapshot});
 }
 </script>
 </body>
